@@ -1,0 +1,13 @@
+[project]
+name = "rag-bookclub-evals"
+version = "0.1.0"
+description = "Seashore Reads Book Club Q&A assistant and eval sandbox"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=2.0",
+    "python-dotenv>=1.0",
+]
+
+[tool.uv]
+package = false
