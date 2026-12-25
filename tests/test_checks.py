@@ -8,6 +8,8 @@ import json
 import unittest
 from unittest.mock import patch
 
+import llm
+
 from evals.checks import run_checks
 from evals.judge import CRITERIA, run_judge
 from evals.run_eval import build_report, load_dataset, summarise
@@ -101,6 +103,29 @@ class JudgeTests(unittest.TestCase):
     def test_cut_off_judge_is_an_error(self):
         with self.assertRaises(ValueError):
             judge_with(["pass"] * 4, "next_book", "length")
+
+
+class GeminiTests(unittest.TestCase):
+    def test_judge_request_uses_fields_the_live_api_accepts(self):
+        reply = {"candidates": [{"content": {"parts": [{"text": "{}"}]}, "finishReason": "STOP"}]}
+        with patch("llm._request", return_value=reply) as request:
+            result = llm.chat("gemini-x", "system", "user", {"type": "object"})
+        config = request.call_args.args[2]["generationConfig"]
+        self.assertEqual(config["responseMimeType"], "application/json")
+        self.assertEqual(config["responseJsonSchema"], {"type": "object"})
+        self.assertNotIn("responseFormat", config)
+        self.assertEqual((result["text"], result["stop_reason"]), ("{}", "stop"))
+
+    def test_daily_quota_stops_without_retrying(self):
+        error = llm.LLMError("quota", 429, "GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+        with patch("llm._request", side_effect=error) as request, self.assertRaisesRegex(llm.LLMError, "Daily free quota"):
+            llm.chat("gemini-x", "system", "user")
+        self.assertEqual(request.call_count, 1)
+
+    def test_errors_are_shortened(self):
+        self.assertEqual(llm._short_error('{"error": {"message": "bad", "details": []}}'), "bad")
+        self.assertEqual(llm._short_error('{"error": "boom"}'), "boom")
+        self.assertEqual(llm._short_error("<html>"), "<html>")
 
 
 class ReportTests(unittest.TestCase):

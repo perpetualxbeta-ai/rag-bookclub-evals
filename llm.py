@@ -33,13 +33,23 @@ _last_gemini_call = 0.0
 class LLMError(Exception):
     """The model could not be reached, or it rejected the request."""
 
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, body: str = ""):
         super().__init__(message)
         self.status = status
+        self.body = body  # the full error reply
 
 
 def is_gemini(model: str) -> bool:
     return model.startswith("gemini")
+
+
+def _short_error(text: str) -> str:
+    """Pull the message out of an error reply: Gemini nests it, Ollama does not."""
+    try:
+        error = json.loads(text)["error"]
+        return error["message"] if isinstance(error, dict) else str(error)
+    except (ValueError, KeyError, TypeError):
+        return text
 
 
 def _request(name: str, url: str, body: dict | None = None, headers: dict | None = None, timeout: int = 600) -> dict:
@@ -49,7 +59,8 @@ def _request(name: str, url: str, body: dict | None = None, headers: dict | None
         with urllib.request.urlopen(request, timeout=timeout) as reply:
             return json.load(reply)
     except urllib.error.HTTPError as e:
-        raise LLMError(f"{name} returned {e.code}: {e.read().decode(errors='replace')}", e.code) from e
+        text = e.read().decode(errors="replace")
+        raise LLMError(f"{name} returned {e.code}: {_short_error(text)}", e.code, text) from e
     except (OSError, ValueError) as e:  # refused, timed out, or not JSON
         raise LLMError(f"No usable reply from {name} at {url}: {e}") from e
 
@@ -98,7 +109,9 @@ def _chat_gemini(model: str, system: str, user: str, schema: dict | None) -> dic
     global _last_gemini_call
     config = {"temperature": TEMPERATURE, "seed": SEED, "maxOutputTokens": MAX_OUTPUT_TOKENS}
     if schema:
-        config["responseFormat"] = {"text": {"mimeType": "application/json", "schema": schema}}
+        # Not responseFormat: Google's guide shows it, but the live API rejects that example.
+        config["responseMimeType"] = "application/json"
+        config["responseJsonSchema"] = schema
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": user}]}],
@@ -112,7 +125,7 @@ def _chat_gemini(model: str, system: str, user: str, schema: dict | None) -> dic
             reply = _request("Gemini", f"{GEMINI_URL}/models/{model}:generateContent", body, _gemini_headers(), 120)
             break
         except LLMError as e:
-            if e.status == 429 and "PerDay" in str(e):
+            if e.status == 429 and "PerDay" in e.body:
                 raise LLMError(f"Daily free quota for {model} is used up. It resets at midnight Pacific time.", 429) from e
             if e.status not in (429, 500, 503) or wait is None:
                 raise
