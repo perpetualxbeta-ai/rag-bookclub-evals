@@ -46,6 +46,7 @@ uv run -m unittest                             # test the graders, no model need
 | `evals/checks.py` | Deterministic checks. The entry syntax is explained at the top |
 | `evals/judge.py` | LLM judge rubric |
 | `evals/results/` | One JSON file per run, plus `latest_report.md` (overwritten each run) |
+| `OBSERVATIONS.md` | Findings from real runs, including the limits of free local models |
 | `logs/runs.jsonl` | Every interaction, chat and eval (not committed) |
 
 ## How a case is scored
