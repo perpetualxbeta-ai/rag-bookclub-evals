@@ -70,3 +70,4 @@ def require_models(*models: str) -> None:
             print(f"    ollama pull {m}")
         print(f"\nYou already have: {', '.join(installed) or 'none'}")
         sys.exit("Pull the missing ones, or name models you already have in .env (see .env.example).")
+    print(f"Using {' and '.join(dict.fromkeys(models))}. The first reply is slow while the model loads.", flush=True)

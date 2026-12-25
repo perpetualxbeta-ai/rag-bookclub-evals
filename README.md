@@ -16,7 +16,7 @@ uv sync
 ```
 
 To use other models, copy `.env.example` to `.env` and name them there. `ollama list` shows what you have.
-With 8 GB of memory, use a 4B model for both.
+With 8 GB of memory, use one small model for both, such as `llama3.2:3b`.
 
 ## Use
 
