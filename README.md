@@ -2,6 +2,7 @@
 
 A small Q&A assistant for a book club, and an eval runner that shows where it fails.
 The whole knowledge base is injected into the prompt, so there is no retrieval step.
+No personal data is included in the training. 
 
 ## Setup
 
