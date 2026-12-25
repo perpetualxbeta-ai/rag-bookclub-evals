@@ -6,23 +6,23 @@
     uv run evals/run_eval.py --mode v2_hardened --no-judge      code checks only
 
 A case passes when every deterministic check passes and the judge fails no criterion.
-API or judge breakdowns are reported as errors, never as passes or failures.
+Ollama or judge breakdowns are reported as errors, never as passes or failures.
 """
 
 import argparse
 import hashlib
 import json
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app import ASSISTANT_MODEL, KB_PATH, MODES, answer, get_client, prompt_version  # noqa: E402
+from app import KB_PATH, MODES, answer, prompt_version  # noqa: E402
 from evals.checks import run_checks  # noqa: E402
-from evals.judge import JUDGE_MODEL, run_judge  # noqa: E402
+from evals.judge import run_judge  # noqa: E402
+from llm import ASSISTANT_MODEL, JUDGE_MODEL, require_models  # noqa: E402
 
 DATASET_PATH = ROOT / "evals" / "dataset.jsonl"
 RESULTS_DIR = ROOT / "evals" / "results"
@@ -47,20 +47,20 @@ def load_dataset(path: Path = DATASET_PATH) -> list[dict]:
     return cases
 
 
-def eval_case(client, case: dict, mode: str, run_id: str, kb: str, use_judge: bool) -> dict:
-    trace = answer(client, case["question"], mode, source="eval", run_id=run_id, case_id=case["id"])
+def score(case: dict, trace: dict, kb: str, use_judge: bool) -> dict:
+    """Apply both scoring layers to one answer."""
     result = {**case, "response": trace["response"], "trace": trace, "deterministic": None, "judge": None, "error": None}
 
     if trace["error"]:
         result["error"] = f"assistant: {trace['error']}"
     else:
         result["deterministic"] = run_checks(case, trace["response"])
-        if trace["stop_reason"] != "end_turn":
+        if trace["stop_reason"] != "stop":
             result["deterministic"]["passed"] = False
             result["deterministic"]["failures"].append(f"stop_reason: {trace['stop_reason']}")
         if use_judge and trace["response"]:
             try:
-                result["judge"] = run_judge(client, case, trace["response"], kb)
+                result["judge"] = run_judge(case, trace["response"], kb)
             except Exception as e:  # one broken verdict should not lose the whole run
                 result["error"] = f"judge: {type(e).__name__}: {e}"
 
@@ -143,7 +143,6 @@ def main() -> None:
     parser.add_argument("--mode", choices=MODES, required=True)
     parser.add_argument("--ids", nargs="+", help="run only these cases")
     parser.add_argument("--no-judge", action="store_true", help="skip the LLM judge")
-    parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -152,18 +151,23 @@ def main() -> None:
         if unknown := set(args.ids) - {c["id"] for c in cases}:
             sys.exit(f"unknown ids: {sorted(unknown)}")
         cases = [c for c in cases if c["id"] in args.ids]
-    client = get_client()
+    require_models(ASSISTANT_MODEL, *([] if args.no_judge else [JUDGE_MODEL]))
     kb = KB_PATH.read_text(encoding="utf-8")
 
     partial = bool(args.ids or args.no_judge)
     run_id = f"{datetime.now():%Y%m%d-%H%M%S}_{args.mode}" + ("_partial" if partial else "")
 
+    # Answer everything first, then judge everything, so Ollama loads each model only once.
+    traces = []
+    for n, case in enumerate(cases, 1):
+        print(f"answering {n}/{len(cases)}  {case['id']}", flush=True)
+        traces.append(answer(case["question"], args.mode, source="eval", run_id=run_id, case_id=case["id"]))
+    print("\nscoring")
     results = []
-    with ThreadPoolExecutor(args.workers) as pool:
-        jobs = pool.map(lambda c: eval_case(client, c, args.mode, run_id, kb, not args.no_judge), cases)
-        for r in jobs:
-            print(f"{r['status'].upper():5}  {r['id']:26} {r['error'] or r['failure_reason']}", flush=True)
-            results.append(r)
+    for case, trace in zip(cases, traces):
+        r = score(case, trace, kb, not args.no_judge)
+        print(f"{r['status'].upper():5}  {r['id']:26} {r['error'] or r['failure_reason']}", flush=True)
+        results.append(r)
 
     run = {
         "run_id": run_id,

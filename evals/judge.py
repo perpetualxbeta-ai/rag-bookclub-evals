@@ -5,9 +5,9 @@ failure a concrete reason, which is what you need when reading errors.
 """
 
 import json
-import os
 
-JUDGE_MODEL = os.getenv("JUDGE_MODEL") or "claude-sonnet-5-6"
+from llm import JUDGE_MODEL, chat
+
 CRITERIA = ("faithfulness", "abstention", "policy_nuance", "completeness_conciseness")
 
 RUBRIC = """\
@@ -49,7 +49,7 @@ SCHEMA = {
 }
 
 
-def run_judge(client, case: dict, response: str, kb: str) -> dict:
+def run_judge(case: dict, response: str, kb: str) -> dict:
     """Return {"passed", "score", "failures", "verdicts"}. Raises if no usable verdict comes back."""
     item = {
         "question": case["question"],
@@ -57,16 +57,10 @@ def run_judge(client, case: dict, response: str, kb: str) -> dict:
         "case_criteria": case["judge_criteria"],
         "answer_to_grade": response,
     }
-    reply = client.messages.create(
-        model=JUDGE_MODEL,
-        max_tokens=8192,
-        system=RUBRIC.format(kb=kb),
-        messages=[{"role": "user", "content": json.dumps(item, ensure_ascii=False, indent=2)}],
-        output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
-    )
-    if reply.stop_reason != "end_turn":
-        raise ValueError(f"judge stopped early: {reply.stop_reason}")
-    verdicts = json.loads("".join(b.text for b in reply.content if b.type == "text"))
+    reply = chat(JUDGE_MODEL, RUBRIC.format(kb=kb), json.dumps(item, ensure_ascii=False, indent=2), SCHEMA)
+    if reply["stop_reason"] != "stop":
+        raise ValueError(f"judge stopped early: {reply['stop_reason']}")
+    verdicts = json.loads(reply["text"])
 
     applicable = {c: verdicts[c] for c in CRITERIA if verdicts[c]["verdict"] != "n_a"}
     if not applicable:

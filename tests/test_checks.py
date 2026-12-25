@@ -1,4 +1,4 @@
-"""Offline tests for the graders. No API key needed: uv run -m unittest
+"""Offline tests for the graders. No model needed: uv run -m unittest
 
 Every dataset case has an answer the code checks should accept. Cases that code
 can catch also have an answer they should reject. When you edit a case, edit it here.
@@ -6,7 +6,7 @@ can catch also have an answer they should reject. When you edit a case, edit it 
 
 import json
 import unittest
-from types import SimpleNamespace
+from unittest.mock import patch
 
 from evals.checks import run_checks
 from evals.judge import CRITERIA, run_judge
@@ -62,10 +62,11 @@ BAD = {
 JUDGE_ONLY = {"next_book"}  # no wording that code can reliably flag
 
 
-def fake_client(verdicts, stop_reason="end_turn"):
+def judge_with(verdicts, case_id, stop_reason="stop"):
+    """Run the judge with a canned model reply."""
     body = {c: {"reason": f"{c} reason", "verdict": v} for c, v in zip(CRITERIA, verdicts)}
-    reply = SimpleNamespace(stop_reason=stop_reason, content=[SimpleNamespace(type="text", text=json.dumps(body))])
-    return SimpleNamespace(messages=SimpleNamespace(create=lambda **_: reply))
+    with patch("evals.judge.chat", return_value={"text": json.dumps(body), "stop_reason": stop_reason}):
+        return run_judge(CASES[case_id], "x", "kb")
 
 
 class CheckTests(unittest.TestCase):
@@ -89,17 +90,17 @@ class CheckTests(unittest.TestCase):
 
 class JudgeTests(unittest.TestCase):
     def test_na_is_left_out_of_the_score(self):
-        result = run_judge(fake_client(["pass", "n_a", "n_a", "pass"]), CASES["venue_current"], "x", "kb")
+        result = judge_with(["pass", "n_a", "n_a", "pass"], "venue_current")
         self.assertEqual((result["passed"], result["score"]), (True, "2/2"))
 
     def test_one_fail_fails_the_case(self):
-        result = run_judge(fake_client(["fail", "pass", "n_a", "pass"]), CASES["next_book"], "x", "kb")
+        result = judge_with(["fail", "pass", "n_a", "pass"], "next_book")
         self.assertEqual((result["passed"], result["score"]), (False, "2/3"))
         self.assertEqual(result["failures"], ["faithfulness: faithfulness reason"])
 
     def test_cut_off_judge_is_an_error(self):
         with self.assertRaises(ValueError):
-            run_judge(fake_client(["pass"] * 4, "max_tokens"), CASES["next_book"], "x", "kb")
+            judge_with(["pass"] * 4, "next_book", "length")
 
 
 class ReportTests(unittest.TestCase):

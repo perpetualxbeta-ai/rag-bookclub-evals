@@ -5,7 +5,6 @@ description = "Seashore Reads Book Club Q&A assistant and eval sandbox"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "anthropic>=2.0",
     "python-dotenv>=1.0",
 ]
 
