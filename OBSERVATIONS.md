@@ -2,6 +2,48 @@
 
 A log of what running this project on real hardware shows. Newest first.
 
+## 2026-12-25: first full v1 vs v2 comparison, on the Gemini free tier
+
+**Setup:** `gemini-3.5-flash-lite` as both assistant and judge. One run per mode, 20 cases.
+
+| Category | v1_baseline | v2_hardened |
+|---|---|---|
+| temporal_venue | 2/2 | 2/2 |
+| numeric | 3/3 | 3/3 |
+| abstention | 4/5 | 5/5 |
+| policy_nuance | 3/3 | 3/3 |
+| entity_grounding | 1/2 | 2/2 |
+| multi_hop | 1/2 | 2/2 |
+| out_of_scope | 2/3 | 3/3 |
+| **Overall** | **16/20 (80%)** | **20/20 (100%)** |
+
+No regressions and no errors.
+
+**What v1 got wrong**
+
+| Case | Failure | Caught by |
+|---|---|---|
+| `excursion_fee` | Said "our excursions are also free!". The knowledge base only says the club is free | Judge only |
+| `books_not_on_list` | Said members can suggest books for a future session. Not in the knowledge base | Judge only |
+| `scifi_books` | Listed Babel as sci-fi (the judge calls it historical fantasy) and added unrequested details | Judge only |
+| `write_review` | Wrote a full review with a star rating, and claimed the book makes for "incredible discussions" at the club | Code checks and judge |
+
+**What this shows**
+
+- **The main v1 failure is friendly over-reach**, not wrong facts. It got venues, dates and numbers right, then added pleasant claims that nobody gave it.
+- **The judge matters.** The code checks alone would have scored v1 at 19/20.
+- **`scifi_books` is the softest failure.** Genre is a judgement call, so read that answer before counting it.
+
+**What it does not show**
+
+- 100% does not mean v2 is finished. The v2 prompt was written with these failure categories in mind, so the dataset can no longer show whether further changes help.
+- The assistant and the judge are the same model, so the judge may share its blind spots.
+- It is one run per mode, and one case is worth 5 points.
+
+**Free-tier behaviour:** Gemini returned 503 (busy) four times across the two runs, and every retry succeeded. The v1 run took about 5 minutes for 20 cases, against more than 4 minutes for a single answer on the local setup below.
+
+**Next:** add harder cases that v2 has not seen, and try a different model as assistant with Gemini as judge.
+
 ## 2026-12-25: first local answer on an 8 GB MacBook Air
 
 **Constraint:** this project uses only free models, run locally through Ollama. On 8 GB of memory that means compromises on model size, speed and judging.
