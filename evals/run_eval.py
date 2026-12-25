@@ -6,7 +6,7 @@
     uv run evals/run_eval.py --mode v2_hardened --no-judge      code checks only
 
 A case passes when every deterministic check passes and the judge fails no criterion.
-Ollama or judge breakdowns are reported as errors, never as passes or failures.
+Model or judge breakdowns are reported as errors, never as passes or failures.
 """
 
 import argparse
@@ -157,7 +157,7 @@ def main() -> None:
     partial = bool(args.ids or args.no_judge)
     run_id = f"{datetime.now():%Y%m%d-%H%M%S}_{args.mode}" + ("_partial" if partial else "")
 
-    # Answer everything first, then judge everything, so Ollama loads each model only once.
+    # Answer everything first, then judge everything, so a local model loads only once.
     traces = []
     for n, case in enumerate(cases, 1):
         print(f"answering {n}/{len(cases)}  {case['id']}", flush=True)

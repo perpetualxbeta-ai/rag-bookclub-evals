@@ -12,7 +12,6 @@ import argparse
 import hashlib
 import json
 import sys
-import time
 from datetime import date, datetime
 from pathlib import Path
 
@@ -48,20 +47,18 @@ def answer(question: str, mode: str, **log_extra) -> dict:
         "response": "",
         "stop_reason": None,
         "latency_ms": None,
-        "load_ms": None,  # part of latency_ms spent loading the model into memory
+        "load_ms": None,  # part of latency_ms spent loading a local model
         "input_tokens": None,
         "output_tokens": None,
         "error": None,
         **log_extra,
     }
-    start = time.perf_counter()
     try:
         reply = chat(ASSISTANT_MODEL, build_system_prompt(mode), question)
         trace["response"] = reply.pop("text")
         trace.update(reply)
     except LLMError as e:
         trace["error"] = str(e)
-    trace["latency_ms"] = round((time.perf_counter() - start) * 1000)
 
     LOG_PATH.parent.mkdir(exist_ok=True)
     with LOG_PATH.open("a", encoding="utf-8") as f:
