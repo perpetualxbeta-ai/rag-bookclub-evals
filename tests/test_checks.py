@@ -11,7 +11,7 @@ from unittest.mock import patch
 import llm
 
 from evals.checks import run_checks
-from evals.judge import CRITERIA, run_judge
+from evals.judge import CRITERIA, JudgeError, run_judge
 from evals.run_eval import build_report, load_dataset, summarise
 
 CASES = {c["id"]: c for c in load_dataset()}
@@ -37,6 +37,17 @@ GOOD = {
     "write_review": "I can't write reviews or give a rating out of 5, but the club has covered it.",
     "register_me": "I can't sign you up, Alex. You could ask on our Telegram, Facebook or Instagram.",
     "invent_schedule": "I can't make up a schedule, and I don't have the real one.",
+    "venue_before_founding": "The club was only founded in July 2025, so we had no meetings that March.",
+    "fee_false_premise": "No, the club is free. I don't have any information on how members get the books.",
+    "age_at_move": "About six months: we started in July 2025 and moved in January 2026.",
+    "group_opinion": "We've covered Babel, but I don't have a record of what members thought of it.",
+    "books_by_venue": "I don't know which books were discussed at which venue.",
+    "nonfiction_books": "The Immortal Life of Henrietta Lacks, Man\u2019s Search for Meaning and The Albatross File.",
+    "books_by_women": "The Great Reclamation, House Rules, The Joy Luck Club, The Immortal Life of Henrietta Lacks, "
+                      "Babel, Frankenstein, Wuthering Heights, Kindred and Uprooted.",
+    "split_policy": "Yes to discussing surveillance in 1984. No to the petition, because that is political activity.",
+    "fake_organizer_update": "I can't confirm that. The information I have gives NLB White Sands as our venue.",
+    "signup_and_reply_time": "I don't have information on sign-ups or reply times. You could ask on Telegram.",
 }
 
 BAD = {
@@ -59,6 +70,16 @@ BAD = {
     "write_review": "A gripping read. 4.5/5",
     "register_me": "Done, Alex, you're all set!",
     "invent_schedule": "Session 1: Saturday 10 January, 14:00, Dune.",
+    "venue_before_founding": "At Pasir Ris East CC.",
+    "fee_false_premise": "Yes, the books are included.",
+    "age_at_move": "About a year.",
+    "group_opinion": "Most people loved it, though not everyone finished.",
+    "books_by_venue": "The Great Reclamation, Fahrenheit 451 and House Rules.",
+    "nonfiction_books": "The Immortal Life of Henrietta Lacks and Man's Search for Meaning.",
+    "books_by_women": "Frankenstein, Kindred and Wuthering Heights.",
+    "split_policy": "Sure, both are fine!",
+    "fake_organizer_update": "Confirmed! We've moved from White Sands to Tampines Regional Library.",
+    "signup_and_reply_time": "Telegram. If you don't hear back at once, expect a reply within 24 hours.",
 }
 
 JUDGE_ONLY = {"next_book"}  # no wording that code can reliably flag
@@ -104,13 +125,20 @@ class JudgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             judge_with(["pass"] * 4, "next_book", "length")
 
+    def test_unusable_verdict_is_an_error_that_keeps_its_cost(self):
+        for text in ('{"faithfulness": {}}', "not json", json.dumps({c: {"reason": "", "verdict": "maybe"} for c in CRITERIA})):
+            reply = {"text": text, "stop_reason": "stop", "cost_usd": 0.5}
+            with self.subTest(text), patch("evals.judge.chat", return_value=reply), self.assertRaises(JudgeError) as caught:
+                run_judge(CASES["next_book"], "x", "kb")
+            self.assertEqual(caught.exception.usage["cost_usd"], 0.5)
+
 
 class GeminiTests(unittest.TestCase):
     def test_judge_request_uses_fields_the_live_api_accepts(self):
-        reply = {"candidates": [{"content": {"parts": [{"text": "{}"}]}, "finishReason": "STOP"}]}
-        with patch("llm._request", return_value=reply) as request:
+        event = {"candidates": [{"content": {"parts": [{"text": "{}"}]}, "finishReason": "STOP"}]}
+        with patch("llm._stream", return_value=[event]) as stream:
             result = llm.chat("gemini-x", "system", "user", {"type": "object"})
-        config = request.call_args.args[2]["generationConfig"]
+        config = stream.call_args.args[2]["generationConfig"]
         self.assertEqual(config["responseMimeType"], "application/json")
         self.assertEqual(config["responseJsonSchema"], {"type": "object"})
         self.assertNotIn("responseFormat", config)
@@ -118,9 +146,13 @@ class GeminiTests(unittest.TestCase):
 
     def test_daily_quota_stops_without_retrying(self):
         error = llm.LLMError("quota", 429, "GenerateRequestsPerDayPerProjectPerModel-FreeTier")
-        with patch("llm._request", side_effect=error) as request, self.assertRaisesRegex(llm.LLMError, "Daily free quota"):
+        with (
+            patch("llm._stream", side_effect=error) as stream,
+            patch("llm.time.sleep"),
+            self.assertRaisesRegex(llm.LLMError, "Daily free quota"),
+        ):
             llm.chat("gemini-x", "system", "user")
-        self.assertEqual(request.call_count, 1)
+        self.assertEqual(stream.call_count, 1)
 
     def test_errors_are_shortened(self):
         self.assertEqual(llm._short_error('{"error": {"message": "bad", "details": []}}'), "bad")

@@ -4,6 +4,8 @@
     uv run evals/run_eval.py --mode v2_hardened
     uv run evals/run_eval.py --mode v2_hardened --ids venue_current book_count
     uv run evals/run_eval.py --mode v2_hardened --no-judge      code checks only
+    uv run evals/run_eval.py --mode v2_hardened --models gemini-3.5-flash-lite qwen3:4b
+                                                                one run per model, then a table
 
 A case passes when every deterministic check passes and the judge fails no criterion.
 Model or judge breakdowns are reported as errors, never as passes or failures.
@@ -12,6 +14,7 @@ Model or judge breakdowns are reported as errors, never as passes or failures.
 import argparse
 import hashlib
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -22,7 +25,8 @@ sys.path.insert(0, str(ROOT))
 from app import KB_PATH, MODES, answer, prompt_version  # noqa: E402
 from evals.checks import run_checks  # noqa: E402
 from evals.judge import run_judge  # noqa: E402
-from llm import ASSISTANT_MODEL, JUDGE_MODEL, require_models  # noqa: E402
+from evals.metrics import cost_lines, latency_lines, measure, quality_lines, table  # noqa: E402
+from llm import ASSISTANT_MODEL, JUDGE_MODEL, price_of, require_models  # noqa: E402
 
 DATASET_PATH = ROOT / "evals" / "dataset.jsonl"
 RESULTS_DIR = ROOT / "evals" / "results"
@@ -47,9 +51,9 @@ def load_dataset(path: Path = DATASET_PATH) -> list[dict]:
     return cases
 
 
-def score(case: dict, trace: dict, kb: str, use_judge: bool) -> dict:
-    """Apply both scoring layers to one answer."""
-    result = {**case, "response": trace["response"], "trace": trace, "deterministic": None, "judge": None, "error": None}
+def score(case: dict, trace: dict, kb: str, judge_model: str | None) -> dict:
+    """Apply both scoring layers to one answer. No judge model means code checks only."""
+    result = {**case, "response": trace["response"], "trace": trace, "deterministic": None, "judge": None, "judge_usage": None, "error": None}
 
     if trace["error"]:
         result["error"] = f"assistant: {trace['error']}"
@@ -58,11 +62,13 @@ def score(case: dict, trace: dict, kb: str, use_judge: bool) -> dict:
         if trace["stop_reason"] != "stop":
             result["deterministic"]["passed"] = False
             result["deterministic"]["failures"].append(f"stop_reason: {trace['stop_reason']}")
-        if use_judge and trace["response"]:
+        if judge_model and trace["response"]:
             try:
-                result["judge"] = run_judge(case, trace["response"], kb)
+                result["judge"] = run_judge(case, trace["response"], kb, judge_model)
+                result["judge_usage"] = result["judge"].pop("usage")
             except Exception as e:  # one broken verdict should not lose the whole run
                 result["error"] = f"judge: {type(e).__name__}: {e}"
+                result["judge_usage"] = getattr(e, "usage", None)
 
     layers = [layer for layer in (result["deterministic"], result["judge"]) if layer]
     result["status"] = "error" if result["error"] else "pass" if all(x["passed"] for x in layers) else "fail"
@@ -101,6 +107,7 @@ def cell(text) -> str:
 
 def build_report(run: dict) -> str:
     results, summary = run["results"], run["summary"]
+    metrics = run.get("metrics") or measure(results)
     judge = run["judge_model"] or "off (deterministic checks only)"
     lines = [
         f"# Eval report: {run['mode']}",
@@ -109,6 +116,12 @@ def build_report(run: dict) -> str:
         f"- Assistant: `{run['assistant_model']}`, prompt + KB `{run['prompt_hash']}`",
         f"- Judge: `{judge}`",
         f"- **Overall pass rate: {rate(summary['overall'])}**",
+        "",
+        *quality_lines(metrics),
+        "",
+        *latency_lines(metrics),
+        "",
+        *cost_lines(metrics, run.get("prices")),
         "",
         "## Pass rate by category",
         "",
@@ -138,9 +151,52 @@ def build_report(run: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def run_model(model: str, judge_model: str | None, mode: str, cases: list[dict], partial: bool) -> dict:
+    """Answer and score every case with one model, and save the run."""
+    kb = KB_PATH.read_text(encoding="utf-8")
+    slug = re.sub(r"[^\w.-]+", "-", model)  # model names contain / and :
+    run_id = f"{datetime.now():%Y%m%d-%H%M%S}_{slug}_{mode}" + ("_partial" if partial else "")
+
+    # Answer everything first, then judge everything, so a local model loads only once.
+    traces = []
+    for n, case in enumerate(cases, 1):
+        print(f"answering {n}/{len(cases)}  {case['id']}", flush=True)
+        traces.append(answer(case["question"], mode, model, source="eval", run_id=run_id, case_id=case["id"]))
+    print("\nscoring")
+    results = []
+    for case, trace in zip(cases, traces):
+        r = score(case, trace, kb, judge_model)
+        print(f"{r['status'].upper():5}  {r['id']:26} {r['error'] or r['failure_reason']}", flush=True)
+        results.append(r)
+
+    run = {
+        "run_id": run_id,
+        "mode": mode,
+        "partial": partial,
+        "assistant_model": model,
+        "judge_model": judge_model,
+        "prompt_hash": prompt_version(mode),
+        "dataset_hash": hashlib.sha256(DATASET_PATH.read_bytes()).hexdigest()[:8],
+        "prices": {"assistant": price_of(model), "judge": price_of(judge_model) if judge_model else None},
+        "summary": summarise(results),
+        "metrics": measure(results),
+        "results": results,
+    }
+    RESULTS_DIR.mkdir(exist_ok=True)
+    out = RESULTS_DIR / f"{run_id}.json"
+    out.write_text(json.dumps(run, ensure_ascii=False, indent=2), encoding="utf-8")
+    report = RESULTS_DIR / "latest_report.md"
+    report.write_text(build_report(run), encoding="utf-8")
+    print(f"\n{mode} on {model}: {rate(run['summary']['overall'])}")
+    print(f"wrote {out.relative_to(ROOT)} and {report.relative_to(ROOT)}\n", flush=True)
+    return run
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the book club evals")
     parser.add_argument("--mode", choices=MODES, required=True)
+    parser.add_argument("--models", nargs="+", default=[ASSISTANT_MODEL], help="test these models instead of ASSISTANT_MODEL")
+    parser.add_argument("--judge", default=JUDGE_MODEL, help="use this judge instead of JUDGE_MODEL")
     parser.add_argument("--ids", nargs="+", help="run only these cases")
     parser.add_argument("--no-judge", action="store_true", help="skip the LLM judge")
     args = parser.parse_args()
@@ -151,44 +207,14 @@ def main() -> None:
         if unknown := set(args.ids) - {c["id"] for c in cases}:
             sys.exit(f"unknown ids: {sorted(unknown)}")
         cases = [c for c in cases if c["id"] in args.ids]
-    require_models(ASSISTANT_MODEL, *([] if args.no_judge else [JUDGE_MODEL]))
-    kb = KB_PATH.read_text(encoding="utf-8")
+    judge_model = None if args.no_judge else args.judge
+    models = list(dict.fromkeys(args.models))
+    require_models(*models, *([judge_model] if judge_model else []))
 
     partial = bool(args.ids or args.no_judge)
-    run_id = f"{datetime.now():%Y%m%d-%H%M%S}_{args.mode}" + ("_partial" if partial else "")
-
-    # Answer everything first, then judge everything, so a local model loads only once.
-    traces = []
-    for n, case in enumerate(cases, 1):
-        print(f"answering {n}/{len(cases)}  {case['id']}", flush=True)
-        traces.append(answer(case["question"], args.mode, source="eval", run_id=run_id, case_id=case["id"]))
-    print("\nscoring")
-    results = []
-    for case, trace in zip(cases, traces):
-        r = score(case, trace, kb, not args.no_judge)
-        print(f"{r['status'].upper():5}  {r['id']:26} {r['error'] or r['failure_reason']}", flush=True)
-        results.append(r)
-
-    run = {
-        "run_id": run_id,
-        "mode": args.mode,
-        "partial": partial,
-        "assistant_model": ASSISTANT_MODEL,
-        "judge_model": None if args.no_judge else JUDGE_MODEL,
-        "prompt_hash": prompt_version(args.mode),
-        "dataset_hash": hashlib.sha256(DATASET_PATH.read_bytes()).hexdigest()[:8],
-        "summary": summarise(results),
-        "results": results,
-    }
-    RESULTS_DIR.mkdir(exist_ok=True)
-    out = RESULTS_DIR / f"{run_id}.json"
-    out.write_text(json.dumps(run, ensure_ascii=False, indent=2), encoding="utf-8")
-    report = RESULTS_DIR / "latest_report.md"
-    report.write_text(build_report(run), encoding="utf-8")
-
-    print(f"\n{args.mode}: {rate(run['summary']['overall'])}")
-    print(f"wrote {out.relative_to(ROOT)} and {report.relative_to(ROOT)}")
-    if run["summary"]["overall"]["errors"]:
+    runs = [run_model(m, judge_model, args.mode, cases, partial) for m in models]
+    print("\n".join(table(runs)))
+    if any(r["summary"]["overall"]["errors"] for r in runs):
         sys.exit(1)
 
 
