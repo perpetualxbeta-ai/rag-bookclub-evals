@@ -1,9 +1,14 @@
 # Seashore Reads Book Club assistant + eval sandbox
 
-A small Q&A assistant for a book club, and an eval runner that shows where it fails.
+A Q&A assistant for a Singapore book club, with an eval suite that shows where it fails.
+It compares prompts and models on three things:
+
+- **Quality:** code checks and an LLM judge
+- **Latency:** time to first token and total time
+- **Cost:** tokens x list price, next to what you were really charged
+
+It runs on the Gemini API free tier, [OpenRouter](https://openrouter.ai), or local models through [Ollama](https://ollama.com).
 The whole knowledge base is injected into the prompt, so there is no retrieval step.
-Each run measures quality, latency and cost.
-It works with the Gemini API free tier, local models through [Ollama](https://ollama.com), and [OpenRouter](https://openrouter.ai).
 No personal data is included in the training. 
 
 ## Setup
@@ -17,6 +22,12 @@ Get a free key at <https://aistudio.google.com/apikey> and paste it after `GEMIN
 A Gemini app plan does not include a key, but anyone with a Google account can create one.
 Never commit `.env` or paste the key anywhere else.
 
+Check that it works with one question:
+
+```sh
+uv run app.py -q "Where do you meet?"
+```
+
 ### Choosing models
 
 Set `ASSISTANT_MODEL` and `JUDGE_MODEL` in `.env`. The name decides where a request goes:
@@ -25,8 +36,9 @@ Set `ASSISTANT_MODEL` and `JUDGE_MODEL` in `.env`. The name decides where a requ
 |---|---|
 | `gemini-...` | Google |
 | `openrouter/<vendor>/<model>` | OpenRouter. Copy the model ID from its site and put `openrouter/` in front |
-| anything else | Ollama |
+| anything else | Ollama. Run `ollama list` to see the models you have |
 
+Common setups:
 
 | Setup | Good for |
 |---|---|
@@ -43,7 +55,7 @@ Set `ASSISTANT_MODEL` and `JUDGE_MODEL` in `.env`. The name decides where a requ
 
 ### OpenRouter
 
-- **Key:** create one at <https://openrouter.ai/keys> and paste it after `OPENROUTER_API_KEY=` in `.env`.
+- **Key:** create one at <https://openrouter.ai/keys> and paste it after `OPENROUTER_API_KEY=` in `.env`. If you get an unexplained `400`, the key may have been pasted twice: see `OBSERVATIONS.md`.
 - **Cost:** models ending in `:free` are not charged. Any other model spends your credits.
 - **Limits:** free models allow 20 requests a minute, and 50 a day until you have bought 10 credits, then 1,000. A full run makes 30 requests, so 50 a day is enough for one. Use a judge from another provider, or it needs 60.
 - **Judge:** pick a model that supports structured outputs, or the request is refused.
@@ -52,23 +64,40 @@ Set `ASSISTANT_MODEL` and `JUDGE_MODEL` in `.env`. The name decides where a requ
 
 ## Use
 
+**Chat, or ask one question.** In the chat, `/mode v1_baseline` switches prompt.
+
 ```sh
-uv run app.py                                  # chat; /mode v1_baseline switches prompt
-uv run app.py -q "Where do you meet?"          # one question
+uv run app.py
+uv run app.py -q "Where do you meet?"
+```
 
-uv run evals/run_eval.py --mode v1_baseline    # run all 30 cases
+**Compare the two prompts.** Each eval runs all 30 cases. `compare.py` shows pass rates, latency, cost, regressions and fixes.
+
+```sh
+uv run evals/run_eval.py --mode v1_baseline
 uv run evals/run_eval.py --mode v2_hardened
-uv run evals/compare.py                        # pass rates, regressions, fixes
+uv run evals/compare.py
+```
 
-# several models with one judge, then one table with all of them
-uv run evals/run_eval.py --mode v2_hardened --models gemini-3.5-flash-lite openrouter/<vendor>/<model>:free <ollama-model>
-uv run evals/leaderboard.py                    # rank every model you have run
+**Compare models.** List as many as you like after `--models`. They all get the same judge. `leaderboard.py` ranks every model you have run.
 
+```sh
+uv run evals/run_eval.py --mode v2_hardened --models gemini-3.5-flash-lite openrouter/nvidia/nemotron-3.5-lightning:free llama3.2:3b
+uv run evals/leaderboard.py
+```
+
+**Run less.** Pick cases by id, or skip the judge. `compare.py` and `leaderboard.py` ignore these partial runs.
+
+```sh
 uv run evals/run_eval.py --mode v2_hardened --ids venue_current book_count
 uv run evals/run_eval.py --mode v2_hardened --no-judge
+```
 
-uv run evals/check_judge.py                     # does the judge still catch known mistakes?
-uv run -m unittest                             # test the graders, no model needed
+**Test the graders.** The first command checks that the judge still catches known mistakes. The second needs no model.
+
+```sh
+uv run evals/check_judge.py
+uv run -m unittest
 ```
 
 ## Files
@@ -118,12 +147,25 @@ Model failures and unusable judge replies count as errors. They are left out of 
 - **Judging is listed on its own line**, because members would never cause that cost.
 - **Cache discounts are ignored**, so the list price is an upper limit.
 
+## Example results
+
+Live runs of `v2_hardened` on 2026-12-26, judged by `gemini-3.5-flash-lite`:
+
+| Model | Pass rate | First token, median | Total time, median | List price per 1,000 answers |
+|---|---|---|---|---|
+| `gemini-3.5-flash-lite` | 20/20 | 849 ms | 1.1 s | $0.37 |
+| `openrouter/nvidia/nemotron-3.5-lightning:free` | 20/20 | 7.4 s | 8.2 s | $0.10 |
+
+These used the first 20 cases and an earlier, more lenient rubric, so do not compare them with new runs.
+Both models got full marks, which is why 10 harder cases were added and the judge was made stricter.
+
 ## Reading the results
 
 - **Small judges make mistakes.** This is the weakest part of a fully local setup, and a larger judge can still be wrong. Read the judge's reasons in the report before you trust a score. When it disagrees with the deterministic checks, check by hand.
 - **Use a different, stronger model as judge** when you can. A model grading its own answers tends to be lenient.
 - **Compare latency only on the same computer and network.** Ollama speed depends on your hardware, and hosted speed on the time of day.
 - **Keep the models fixed when comparing prompts.** `compare.py` warns you if they differ between runs.
+- **Rerun everything after you change the rubric.** Nothing warns you about this: old and new scores will look comparable, but they are not.
 - **Reruns are mostly repeatable.** Temperature is 0 and the seed is fixed, but results can still shift after a model update. One case is worth about 3 points.
 - **v2 was written with these failure categories in mind.** A high v2 score shows that it handles these cases, not that it handles new ones. Add questions from real members over time.
 
