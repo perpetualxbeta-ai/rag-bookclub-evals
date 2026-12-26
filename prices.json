@@ -1,0 +1,9 @@
+{
+  "_about": "USD per 1 million tokens, standard paid tier, text. Output includes thinking tokens. Gemini prices from https://ai.google.dev/gemini-api/docs/pricing, checked 2026-12-26. OpenRouter prices are fetched live and Ollama counts as 0, so neither needs an entry, but an entry here overrides both. For a price that changes, list the periods in order: each one applies through its 'until' date.",
+  "gemini-3.8-flash": [{"until": "2026-12-31", "input": 0.75, "output": 3.75}, {"input": 1.50, "output": 7.50}],
+  "gemini-3.6-flash": [{"until": "2026-12-31", "input": 0.75, "output": 3.75}, {"input": 1.50, "output": 7.50}],
+  "gemini-3.5-flash-lite": {"input": 0.30, "output": 2.50},
+  "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50},
+  "gemini-3-flash-preview": {"input": 0.50, "output": 3.00},
+  "gemini-2.5-flash-lite": {"input": 0.10, "output": 0.40}
+}

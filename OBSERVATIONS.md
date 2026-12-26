@@ -2,6 +2,35 @@
 
 A log of what running this project on real hardware shows. Newest first.
 
+## 2026-12-26: a hidden paste saved the OpenRouter key twice
+
+**Symptom:** `app.py` stopped at the key check with `OpenRouter returned 400:` and no reason after the colon.
+
+**Cause:** the key was pasted at a hidden prompt (`read -rs`), which shows nothing while you paste. It was pasted twice, with a stray arrow key in between, so `.env` held two copies joined together: 149 characters instead of 73.
+
+**Why it was hard to spot**
+
+- The first check, `grep -c '^OPENROUTER_API_KEY=sk-or-' .env`, only looks at the start of the key. It printed `1`, as if all was well.
+- The error said to check the key, but not what was wrong with it.
+
+**Fix:** keep the first copy and drop the rest (macOS `sed`).
+
+```sh
+sed -i '' -E 's/^(OPENROUTER_API_KEY=sk-or-[A-Za-z0-9_-]+).*/\1/' .env
+```
+
+**Check the length without showing the key.** It should print 73, the length of this key. Other keys may differ, but about double means it was pasted twice.
+
+```sh
+grep '^OPENROUTER_API_KEY=' .env | cut -d= -f2 | tr -d '\n' | wc -c
+```
+
+**Lessons**
+
+- At a hidden prompt, paste once and press Enter, even though nothing appears.
+- Check the length of a saved key, not just how it starts.
+- Never print a key or paste it into a chat or an issue to debug it. Its length and any odd characters are enough.
+
 ## 2026-12-25: first full v1 vs v2 comparison, on the Gemini free tier
 
 **Setup:** `gemini-3.5-flash-lite` as both assistant and judge. One run per mode, 20 cases.
